@@ -1,0 +1,111 @@
+{
+  "id": "alpha-01-scanner",
+  "name": "Alpha - 01 Scanner",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "scan-trigger-001",
+      "name": "Execute_Workflow_Trigger",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1,
+      "position": [240, 400]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Watchlist of tickers to scan for options opportunities\n// TODO: Pull from database via middleware in production\nconst watchlist = [\n  'AAPL', 'MSFT', 'GOOGL', 'AMZN', 'NVDA',\n  'META', 'TSLA', 'SPY', 'QQQ', 'IWM',\n  'AMD', 'NFLX', 'DIS', 'BA', 'JPM'\n];\n\nconst scanConfig = {\n  minVolume: 10,\n  minOI: 50,\n  maxBidAskSpreadPct: 0.15,\n  dteMin: 7,\n  dteMax: 60,\n  strategies: 'all'\n};\n\nreturn watchlist.map(ticker => ({\n  json: { ticker, ...scanConfig }\n}));"
+      },
+      "id": "scan-watchlist-002",
+      "name": "CODE_Load_Watchlist",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 400]
+    },
+    {
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      },
+      "id": "scan-batch-003",
+      "name": "SPLIT_Into_Batches",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [680, 400]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=http://middleware:8000/analysis/scan/{{ $json.ticker }}",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            { "name": "strategies", "value": "={{ $json.strategies }}" }
+          ]
+        },
+        "options": { "timeout": 30000 }
+      },
+      "id": "scan-fetch-004",
+      "name": "HTTP_Scan_Ticker",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [900, 400],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const scanResult = $input.first().json;\nconst candidates = scanResult.candidates || [];\n\n// Filter candidates meeting minimum score threshold\nconst minScore = 0.3;\nconst filtered = candidates.filter(c => c.score >= minScore);\n\nif (filtered.length === 0) {\n  return [{ json: { ticker: scanResult.ticker, candidates: [], count: 0, message: 'No candidates met minimum score threshold' } }];\n}\n\nreturn [{\n  json: {\n    ticker: scanResult.ticker,\n    underlying_price: scanResult.underlying_price,\n    candidates: filtered,\n    count: filtered.length,\n    scan_duration_ms: scanResult.scan_duration_ms\n  }\n}];"
+      },
+      "id": "scan-filter-005",
+      "name": "CODE_Filter_Candidates",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1120, 400]
+    },
+    {
+      "parameters": {
+        "unit": "seconds",
+        "value": 1
+      },
+      "id": "scan-delay-006",
+      "name": "DELAY_Rate_Limit",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [1340, 400]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Aggregate all scan results\nconst allItems = $input.all();\nconst allCandidates = [];\n\nfor (const item of allItems) {\n  const data = item.json;\n  if (data.candidates && data.candidates.length > 0) {\n    for (const c of data.candidates) {\n      allCandidates.push(c);\n    }\n  }\n}\n\n// Sort by score descending\nallCandidates.sort((a, b) => (b.score || 0) - (a.score || 0));\n\nreturn [{\n  json: {\n    total_candidates: allCandidates.length,\n    candidates: allCandidates,\n    scanned_at: new Date().toISOString()\n  }\n}];"
+      },
+      "id": "scan-aggregate-007",
+      "name": "CODE_Aggregate_Results",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1560, 400]
+    }
+  ],
+  "connections": {
+    "Execute_Workflow_Trigger": {
+      "main": [[{ "node": "CODE_Load_Watchlist", "type": "main", "index": 0 }]]
+    },
+    "CODE_Load_Watchlist": {
+      "main": [[{ "node": "SPLIT_Into_Batches", "type": "main", "index": 0 }]]
+    },
+    "SPLIT_Into_Batches": {
+      "main": [
+        [{ "node": "CODE_Aggregate_Results", "type": "main", "index": 0 }],
+        [{ "node": "HTTP_Scan_Ticker", "type": "main", "index": 0 }]
+      ]
+    },
+    "HTTP_Scan_Ticker": {
+      "main": [[{ "node": "CODE_Filter_Candidates", "type": "main", "index": 0 }]]
+    },
+    "CODE_Filter_Candidates": {
+      "main": [[{ "node": "DELAY_Rate_Limit", "type": "main", "index": 0 }]]
+    },
+    "DELAY_Rate_Limit": {
+      "main": [[{ "node": "SPLIT_Into_Batches", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

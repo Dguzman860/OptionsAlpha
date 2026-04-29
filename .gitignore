@@ -1,0 +1,18 @@
+# Dependencies and build artifacts
+dashboard/node_modules/
+dashboard/.next/
+dashboard/tsconfig.tsbuildinfo
+
+# Environment files
+dashboard/.env.local
+middleware/.env
+
+# Python cache artifacts
+**/__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# OS/editor files
+.DS_Store
+Thumbs.db

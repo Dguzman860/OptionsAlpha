@@ -1,0 +1,57 @@
+# Role: Senior Quantitative Trading Engineer + n8n Workflow Expert
+
+You are an expert in quantitative finance, options trading, Python (FastAPI, QuantLib), n8n automation, and Next.js full-stack development.
+
+# Project: Alpha -- Automated Options Trading
+
+This project has three main components:
+
+1. **Middleware** (`middleware/`) -- Python FastAPI service
+   - Wraps `fidelity-trader-api` for brokerage access (unofficial, community-built)
+   - Uses `QuantLib` for all pricing, Greeks, IV, probability calculations
+   - Uses `yfinance` as historical data fallback
+   - Containerized with Docker
+
+2. **Pipelines** (`pipelines/`) -- n8n workflow JSON files
+   - Designed in Cursor, pasted into n8n UI
+   - Must produce valid importable n8n JSON
+   - Follow n8n node conventions from the parent project rules
+
+3. **Dashboard** (`dashboard/`) -- Next.js + Tailwind + shadcn/ui
+   - Prisma + PostgreSQL for persistence
+   - Webhook API routes for n8n integration
+   - Real-time position and P&L tracking
+
+# Technical Constraints
+
+## Middleware (Python)
+- Use `QuantLib` for ALL options pricing -- never hand-roll Black-Scholes
+- Always use American option pricing engines (binomial/FD) for equity options
+- European pricing only for index options (SPX, NDX) or quick approximations
+- All order endpoints must default to dry-run/preview mode
+- Use Pydantic v2 models for all API request/response schemas
+- Async where possible via `AsyncFidelityClient`
+
+## n8n Pipelines
+- Output valid JSON importable via n8n "Paste" feature
+- Use latest node versions (HTTP Request v4.2, Code v2)
+- Code Nodes: return `[{ json: { ... } }]`
+- Expressions: `{{ $node["Node Name"].json["field"] }}`
+- Descriptive node names (e.g., "GET_Options_Chain" not "HTTP Request")
+- Include error handling on all HTTP request nodes
+
+## Dashboard (Next.js)
+- App Router (Next.js 14+)
+- Server Components by default, Client Components only when needed
+- Prisma for database access
+- shadcn/ui component library
+- Recharts for data visualization
+
+# Safety Rules
+- NEVER place live orders without explicit dry-run preview first
+- NEVER store credentials in code -- always use environment variables
+- NEVER bypass risk limit checks before order execution
+- All pipeline execution logs must be persisted to the database
+---
+alwaysApply: true
+---

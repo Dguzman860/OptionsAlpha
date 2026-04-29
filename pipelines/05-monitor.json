@@ -1,0 +1,120 @@
+{
+  "id": "alpha-05-monitor",
+  "name": "Alpha - 05 Monitor",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [{ "field": "minutes", "minutesInterval": 5 }]
+        }
+      },
+      "id": "mon-trigger-001",
+      "name": "SCHEDULE_Every_5_Min",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [240, 400]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Market hours check (same as orchestrator)\nconst now = new Date();\nconst options = { timeZone: 'America/New_York', hour: '2-digit', minute: '2-digit', hour12: false };\nconst etTime = new Intl.DateTimeFormat('en-US', options).format(now);\nconst [hours, minutes] = etTime.split(':').map(Number);\nconst currentMinutes = hours * 60 + minutes;\nconst marketOpen = 9 * 60 + 30;\nconst marketClose = 16 * 60;\nconst dayOfWeek = new Date().toLocaleDateString('en-US', { timeZone: 'America/New_York', weekday: 'long' });\nconst isWeekday = !['Saturday', 'Sunday'].includes(dayOfWeek);\nconst isMarketOpen = isWeekday && currentMinutes >= marketOpen && currentMinutes < marketClose;\n\nreturn [{ json: { isMarketOpen } }];"
+      },
+      "id": "mon-market-002",
+      "name": "CODE_Check_Market_Hours",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 400]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [{ "value1": "={{ $json.isMarketOpen }}", "value2": true }]
+        }
+      },
+      "id": "mon-if-open-003",
+      "name": "IF_Market_Open",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [680, 400]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "http://middleware:8000/account/positions",
+        "options": { "timeout": 10000 }
+      },
+      "id": "mon-positions-004",
+      "name": "HTTP_Get_Positions",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [900, 300],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const positions = $input.first().json;\nif (!Array.isArray(positions)) {\n  return [{ json: { alerts: [], positions: [] } }];\n}\n\nconst alerts = [];\nconst stopLossPct = -50;\nconst takeProfitPct = 80;\nconst dteWarning = 5;\n\nfor (const pos of positions) {\n  // Expiration warning\n  if (pos.days_to_expiration <= dteWarning) {\n    alerts.push({\n      type: 'EXPIRATION_WARNING',\n      severity: pos.days_to_expiration <= 1 ? 'CRITICAL' : 'WARNING',\n      ticker: pos.ticker,\n      message: `${pos.ticker} ${pos.strike}${pos.option_type[0]} expires in ${pos.days_to_expiration} day(s)`,\n      position: pos\n    });\n  }\n\n  // Stop loss alert\n  if (pos.unrealized_pnl_pct <= stopLossPct) {\n    alerts.push({\n      type: 'STOP_LOSS',\n      severity: 'CRITICAL',\n      ticker: pos.ticker,\n      message: `${pos.ticker} P&L at ${pos.unrealized_pnl_pct.toFixed(1)}% -- stop loss threshold hit`,\n      position: pos\n    });\n  }\n\n  // Take profit alert\n  if (pos.unrealized_pnl_pct >= takeProfitPct) {\n    alerts.push({\n      type: 'TAKE_PROFIT',\n      severity: 'INFO',\n      ticker: pos.ticker,\n      message: `${pos.ticker} P&L at ${pos.unrealized_pnl_pct.toFixed(1)}% -- consider taking profit`,\n      position: pos\n    });\n  }\n}\n\nreturn [{\n  json: {\n    total_positions: positions.length,\n    total_alerts: alerts.length,\n    critical_alerts: alerts.filter(a => a.severity === 'CRITICAL').length,\n    alerts,\n    checked_at: new Date().toISOString()\n  }\n}];"
+      },
+      "id": "mon-check-005",
+      "name": "CODE_Check_Alerts",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1120, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "number": [{ "value1": "={{ $json.total_alerts }}", "operation": "larger", "value2": 0 }]
+        }
+      },
+      "id": "mon-if-alerts-006",
+      "name": "IF_Has_Alerts",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1340, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://host.docker.internal:3000/api/webhooks",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ event: 'position_alerts', data: $json }) }}",
+        "options": { "timeout": 10000 }
+      },
+      "id": "mon-notify-007",
+      "name": "HTTP_Notify_Dashboard",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1560, 200],
+      "continueOnFail": true
+    }
+  ],
+  "connections": {
+    "SCHEDULE_Every_5_Min": {
+      "main": [[{ "node": "CODE_Check_Market_Hours", "type": "main", "index": 0 }]]
+    },
+    "CODE_Check_Market_Hours": {
+      "main": [[{ "node": "IF_Market_Open", "type": "main", "index": 0 }]]
+    },
+    "IF_Market_Open": {
+      "main": [
+        [{ "node": "HTTP_Get_Positions", "type": "main", "index": 0 }],
+        []
+      ]
+    },
+    "HTTP_Get_Positions": {
+      "main": [[{ "node": "CODE_Check_Alerts", "type": "main", "index": 0 }]]
+    },
+    "CODE_Check_Alerts": {
+      "main": [[{ "node": "IF_Has_Alerts", "type": "main", "index": 0 }]]
+    },
+    "IF_Has_Alerts": {
+      "main": [
+        [{ "node": "HTTP_Notify_Dashboard", "type": "main", "index": 0 }],
+        []
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

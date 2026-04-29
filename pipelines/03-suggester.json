@@ -1,0 +1,80 @@
+{
+  "id": "alpha-03-suggester",
+  "name": "Alpha - 03 Suggester",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "sug-trigger-001",
+      "name": "Execute_Workflow_Trigger",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1,
+      "position": [240, 400]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "http://middleware:8000/account/summary",
+        "options": { "timeout": 10000 }
+      },
+      "id": "sug-portfolio-002",
+      "name": "HTTP_Get_Portfolio_Summary",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [460, 400],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const input = $('Execute_Workflow_Trigger').first().json;\nconst portfolio = $input.first().json;\nconst candidates = input.candidates || [];\n\n// Risk limits for filtering\nconst maxPositions = 20;\nconst maxSingleTickerPct = 0.05;\nconst maxPortfolioDelta = 500;\nconst topN = 10;\n\nconst currentPositions = portfolio.total_positions || 0;\nconst accountValue = portfolio.balances?.total_value || 100000;\nconst currentDelta = Math.abs(portfolio.net_greeks?.delta || 0);\n\n// Existing tickers in portfolio\nconst existingTickers = new Set(\n  (portfolio.positions || []).map(p => p.ticker)\n);\n\nconst filtered = candidates.filter(c => {\n  // Don't exceed max positions\n  if (currentPositions >= maxPositions) return false;\n\n  // Check if max loss is within per-trade risk limit\n  const maxLoss = Math.abs(c.max_loss || 0);\n  if (maxLoss > accountValue * maxSingleTickerPct) return false;\n\n  // Skip if adding would exceed delta limits\n  const legDelta = Math.abs(c.greeks?.delta || 0) * 100;\n  if (currentDelta + legDelta > maxPortfolioDelta) return false;\n\n  // Minimum score threshold\n  if ((c.score || 0) < 0.35) return false;\n\n  return true;\n});\n\n// Deduplicate: keep best per ticker+strategy combo\nconst seen = new Map();\nfor (const c of filtered) {\n  const key = `${c.ticker}_${c.strategy_type}`;\n  if (!seen.has(key) || c.score > seen.get(key).score) {\n    seen.set(key, c);\n  }\n}\n\nconst suggestions = Array.from(seen.values())\n  .sort((a, b) => b.score - a.score)\n  .slice(0, topN)\n  .map((s, i) => ({\n    ...s,\n    rank: i + 1,\n    status: 'PENDING',\n    suggested_at: new Date().toISOString()\n  }));\n\nreturn [{\n  json: {\n    total_suggestions: suggestions.length,\n    suggestions,\n    portfolio_snapshot: {\n      account_value: accountValue,\n      current_positions: currentPositions,\n      net_delta: portfolio.net_greeks?.delta || 0\n    }\n  }\n}];"
+      },
+      "id": "sug-rank-003",
+      "name": "CODE_Rank_And_Filter",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [680, 400]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://host.docker.internal:3000/api/webhooks",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  event: 'new_suggestions',\n  data: $json\n}) }}",
+        "options": { "timeout": 10000 }
+      },
+      "id": "sug-webhook-004",
+      "name": "HTTP_Post_To_Dashboard",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [900, 400],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const suggestions = $('CODE_Rank_And_Filter').first().json;\nconst webhookResult = $input.first().json;\n\nreturn [{\n  json: {\n    ...suggestions,\n    dashboard_notified: !webhookResult.error,\n    completed_at: new Date().toISOString()\n  }\n}];"
+      },
+      "id": "sug-final-005",
+      "name": "CODE_Final_Output",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1120, 400]
+    }
+  ],
+  "connections": {
+    "Execute_Workflow_Trigger": {
+      "main": [[{ "node": "HTTP_Get_Portfolio_Summary", "type": "main", "index": 0 }]]
+    },
+    "HTTP_Get_Portfolio_Summary": {
+      "main": [[{ "node": "CODE_Rank_And_Filter", "type": "main", "index": 0 }]]
+    },
+    "CODE_Rank_And_Filter": {
+      "main": [[{ "node": "HTTP_Post_To_Dashboard", "type": "main", "index": 0 }]]
+    },
+    "HTTP_Post_To_Dashboard": {
+      "main": [[{ "node": "CODE_Final_Output", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

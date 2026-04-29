@@ -1,0 +1,51 @@
+{
+  "id": "alpha-err-handler",
+  "name": "Alpha - Shared Error Handler",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "err-trigger-001",
+      "name": "Error_Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [240, 400]
+    },
+    {
+      "parameters": {
+        "jsCode": "const error = $input.first().json;\n\nconst errorReport = {\n  workflow_name: error.workflow?.name || 'Unknown',\n  workflow_id: error.workflow?.id || 'Unknown',\n  node_name: error.execution?.lastNodeExecuted || 'Unknown',\n  error_message: error.execution?.error?.message || 'Unknown error',\n  timestamp: new Date().toISOString(),\n  execution_id: error.execution?.id || 'Unknown'\n};\n\nreturn [{ json: errorReport }];"
+      },
+      "id": "err-parse-002",
+      "name": "CODE_Parse_Error",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 400]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://host.docker.internal:3000/api/webhooks",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ event: 'pipeline_error', data: $json }) }}",
+        "options": { "timeout": 10000 }
+      },
+      "id": "err-notify-003",
+      "name": "HTTP_Notify_Dashboard",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [680, 400],
+      "continueOnFail": true
+    }
+  ],
+  "connections": {
+    "Error_Trigger": {
+      "main": [[{ "node": "CODE_Parse_Error", "type": "main", "index": 0 }]]
+    },
+    "CODE_Parse_Error": {
+      "main": [[{ "node": "HTTP_Notify_Dashboard", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

@@ -1,0 +1,244 @@
+{
+  "id": "alpha-04-executor",
+  "name": "Alpha - 04 Executor",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "alpha-execute-trade",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "exec-trigger-001",
+      "name": "WEBHOOK_Execute_Trade",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [240, 400]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Validate incoming trade request from dashboard\nconst body = $input.first().json.body || $input.first().json;\n\nif (!body.signal_id || !body.legs || body.legs.length === 0) {\n  return [{ json: { error: 'Missing signal_id or legs', valid: false } }];\n}\n\nreturn [{\n  json: {\n    ...body,\n    valid: true,\n    dry_run: body.dry_run !== false,\n    validated_at: new Date().toISOString()\n  }\n}];"
+      },
+      "id": "exec-validate-002",
+      "name": "CODE_Validate_Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 400]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $json.valid }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "exec-if-valid-003",
+      "name": "IF_Valid_Request",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [680, 400]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "http://middleware:8000/account/balances",
+        "options": { "timeout": 10000 }
+      },
+      "id": "exec-balance-004",
+      "name": "HTTP_Check_Balances",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [900, 300],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const trade = $('CODE_Validate_Request').first().json;\nconst balances = $input.first().json;\n\n// Pre-flight checks\nconst checks = [];\nconst buyingPower = balances.buying_power || 0;\nconst maxLoss = Math.abs(trade.max_loss || 0);\n\nif (buyingPower < maxLoss) {\n  checks.push('FAIL: Insufficient buying power');\n}\nif (buyingPower < 1000) {\n  checks.push('FAIL: Buying power below $1000 minimum');\n}\n\nconst cashReserve = (balances.cash_available || 0) / (balances.total_value || 1);\nif (cashReserve < 0.20) {\n  checks.push('WARNING: Cash reserve below 20%');\n}\n\nconst passed = !checks.some(c => c.startsWith('FAIL'));\n\nreturn [{\n  json: {\n    ...trade,\n    preflight_checks: checks,\n    preflight_passed: passed,\n    buying_power: buyingPower,\n    cash_reserve_pct: Math.round(cashReserve * 10000) / 100\n  }\n}];"
+      },
+      "id": "exec-preflight-005",
+      "name": "CODE_Preflight_Checks",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1120, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $json.preflight_passed }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "exec-if-preflight-006",
+      "name": "IF_Preflight_Passed",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1340, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://middleware:8000/orders/preview",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  legs: $json.legs,\n  order_type: $json.order_type || 'LIMIT',\n  limit_price: $json.limit_price || null,\n  strategy_type: $json.strategy_type || 'CUSTOM',\n  dry_run: true\n}) }}",
+        "options": { "timeout": 15000 }
+      },
+      "id": "exec-preview-007",
+      "name": "HTTP_Preview_Order",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1560, 200],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $('CODE_Preflight_Checks').first().json.dry_run }}",
+              "value2": false
+            }
+          ]
+        }
+      },
+      "id": "exec-if-live-008",
+      "name": "IF_Live_Execution",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1780, 200]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://middleware:8000/orders/execute",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  legs: $('CODE_Preflight_Checks').first().json.legs,\n  order_type: $('CODE_Preflight_Checks').first().json.order_type || 'LIMIT',\n  limit_price: $('CODE_Preflight_Checks').first().json.limit_price || null,\n  strategy_type: $('CODE_Preflight_Checks').first().json.strategy_type || 'CUSTOM',\n  dry_run: false\n}) }}",
+        "options": { "timeout": 15000 }
+      },
+      "id": "exec-place-009",
+      "name": "HTTP_Place_Order",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [2000, 100],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const trade = $('CODE_Preflight_Checks').first().json;\nconst preview = $('HTTP_Preview_Order').first().json;\nconst execution = $input.first().json;\n\nreturn [{\n  json: {\n    signal_id: trade.signal_id,\n    status: execution.status || 'UNKNOWN',\n    order_id: execution.order_id || null,\n    preview: preview,\n    execution: execution,\n    dry_run: trade.dry_run,\n    executed_at: new Date().toISOString()\n  }\n}];"
+      },
+      "id": "exec-log-010",
+      "name": "CODE_Log_Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2220, 200]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://host.docker.internal:3000/api/webhooks",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ event: 'trade_executed', data: $json }) }}",
+        "options": { "timeout": 10000 }
+      },
+      "id": "exec-notify-011",
+      "name": "HTTP_Notify_Dashboard",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [2440, 200],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json) }}",
+        "options": {}
+      },
+      "id": "exec-respond-012",
+      "name": "RESPOND_To_Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [2660, 200]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ error: 'Preflight checks failed', details: $json.preflight_checks }) }}",
+        "options": { "responseCode": 400 }
+      },
+      "id": "exec-fail-respond-013",
+      "name": "RESPOND_Preflight_Failed",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1560, 420]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ error: 'Invalid request', details: $json }) }}",
+        "options": { "responseCode": 400 }
+      },
+      "id": "exec-invalid-respond-014",
+      "name": "RESPOND_Invalid_Request",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [900, 520]
+    }
+  ],
+  "connections": {
+    "WEBHOOK_Execute_Trade": {
+      "main": [[{ "node": "CODE_Validate_Request", "type": "main", "index": 0 }]]
+    },
+    "CODE_Validate_Request": {
+      "main": [[{ "node": "IF_Valid_Request", "type": "main", "index": 0 }]]
+    },
+    "IF_Valid_Request": {
+      "main": [
+        [{ "node": "HTTP_Check_Balances", "type": "main", "index": 0 }],
+        [{ "node": "RESPOND_Invalid_Request", "type": "main", "index": 0 }]
+      ]
+    },
+    "HTTP_Check_Balances": {
+      "main": [[{ "node": "CODE_Preflight_Checks", "type": "main", "index": 0 }]]
+    },
+    "CODE_Preflight_Checks": {
+      "main": [[{ "node": "IF_Preflight_Passed", "type": "main", "index": 0 }]]
+    },
+    "IF_Preflight_Passed": {
+      "main": [
+        [{ "node": "HTTP_Preview_Order", "type": "main", "index": 0 }],
+        [{ "node": "RESPOND_Preflight_Failed", "type": "main", "index": 0 }]
+      ]
+    },
+    "HTTP_Preview_Order": {
+      "main": [[{ "node": "IF_Live_Execution", "type": "main", "index": 0 }]]
+    },
+    "IF_Live_Execution": {
+      "main": [
+        [{ "node": "HTTP_Place_Order", "type": "main", "index": 0 }],
+        [{ "node": "CODE_Log_Result", "type": "main", "index": 0 }]
+      ]
+    },
+    "HTTP_Place_Order": {
+      "main": [[{ "node": "CODE_Log_Result", "type": "main", "index": 0 }]]
+    },
+    "CODE_Log_Result": {
+      "main": [[{ "node": "HTTP_Notify_Dashboard", "type": "main", "index": 0 }]]
+    },
+    "HTTP_Notify_Dashboard": {
+      "main": [[{ "node": "RESPOND_To_Webhook", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

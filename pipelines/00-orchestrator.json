@@ -1,0 +1,127 @@
+{
+  "id": "alpha-00-orchestrator",
+  "name": "Alpha - 00 Orchestrator",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [{ "field": "minutes", "minutesInterval": 30 }]
+        }
+      },
+      "id": "orch-trigger-001",
+      "name": "SCHEDULE_Every_30_Min",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [240, 400]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Check if US stock market is currently open\nconst now = new Date();\nconst options = { timeZone: 'America/New_York', hour: '2-digit', minute: '2-digit', hour12: false };\nconst etTime = new Intl.DateTimeFormat('en-US', options).format(now);\nconst [hours, minutes] = etTime.split(':').map(Number);\nconst currentMinutes = hours * 60 + minutes;\n\n// Market hours: 9:30 AM - 4:00 PM ET\nconst marketOpen = 9 * 60 + 30;\nconst marketClose = 16 * 60;\n\nconst dayOfWeek = new Date().toLocaleDateString('en-US', { timeZone: 'America/New_York', weekday: 'long' });\nconst isWeekday = !['Saturday', 'Sunday'].includes(dayOfWeek);\nconst isDuringHours = currentMinutes >= marketOpen && currentMinutes < marketClose;\nconst isMarketOpen = isWeekday && isDuringHours;\n\nreturn [{\n  json: {\n    isMarketOpen,\n    currentTimeET: etTime,\n    dayOfWeek,\n    message: isMarketOpen ? 'Market is OPEN - proceeding with scan' : 'Market is CLOSED - skipping'\n  }\n}];"
+      },
+      "id": "orch-market-check-002",
+      "name": "CODE_Check_Market_Hours",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 400]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $json.isMarketOpen }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "orch-if-open-003",
+      "name": "IF_Market_Open",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [680, 400]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "http://middleware:8000/health",
+        "options": {}
+      },
+      "id": "orch-health-004",
+      "name": "HTTP_Middleware_Health_Check",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [900, 300],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "workflowId": "alpha-01-scanner",
+        "options": {}
+      },
+      "id": "orch-exec-scanner-005",
+      "name": "EXEC_Scanner_Pipeline",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1,
+      "position": [1120, 300]
+    },
+    {
+      "parameters": {
+        "workflowId": "alpha-02-analyzer",
+        "options": {}
+      },
+      "id": "orch-exec-analyzer-006",
+      "name": "EXEC_Analyzer_Pipeline",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1,
+      "position": [1340, 300]
+    },
+    {
+      "parameters": {
+        "workflowId": "alpha-03-suggester",
+        "options": {}
+      },
+      "id": "orch-exec-suggester-007",
+      "name": "EXEC_Suggester_Pipeline",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1,
+      "position": [1560, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: { message: 'Market is closed, skipping scan cycle', timestamp: new Date().toISOString() } }];"
+      },
+      "id": "orch-skip-008",
+      "name": "CODE_Market_Closed_Log",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [900, 520]
+    }
+  ],
+  "connections": {
+    "SCHEDULE_Every_30_Min": {
+      "main": [[{ "node": "CODE_Check_Market_Hours", "type": "main", "index": 0 }]]
+    },
+    "CODE_Check_Market_Hours": {
+      "main": [[{ "node": "IF_Market_Open", "type": "main", "index": 0 }]]
+    },
+    "IF_Market_Open": {
+      "main": [
+        [{ "node": "HTTP_Middleware_Health_Check", "type": "main", "index": 0 }],
+        [{ "node": "CODE_Market_Closed_Log", "type": "main", "index": 0 }]
+      ]
+    },
+    "HTTP_Middleware_Health_Check": {
+      "main": [[{ "node": "EXEC_Scanner_Pipeline", "type": "main", "index": 0 }]]
+    },
+    "EXEC_Scanner_Pipeline": {
+      "main": [[{ "node": "EXEC_Analyzer_Pipeline", "type": "main", "index": 0 }]]
+    },
+    "EXEC_Analyzer_Pipeline": {
+      "main": [[{ "node": "EXEC_Suggester_Pipeline", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

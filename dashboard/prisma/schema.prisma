@@ -1,0 +1,174 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum TradeStatus {
+  PENDING
+  PREVIEWED
+  SUBMITTED
+  FILLED
+  PARTIALLY_FILLED
+  CANCELLED
+  REJECTED
+}
+
+enum SignalStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  EXECUTED
+  EXPIRED
+}
+
+enum StrategyType {
+  COVERED_CALL
+  CASH_SECURED_PUT
+  BULL_CALL_SPREAD
+  BEAR_PUT_SPREAD
+  BULL_PUT_SPREAD
+  BEAR_CALL_SPREAD
+  IRON_CONDOR
+  STRADDLE
+  STRANGLE
+  WHEEL
+  LEAP
+  CUSTOM
+}
+
+model Trade {
+  id             String       @id @default(cuid())
+  signalId       String?      @map("signal_id")
+  signal         Signal?      @relation(fields: [signalId], references: [id])
+  orderId        String?      @map("order_id")
+  ticker         String
+  strategyType   StrategyType @map("strategy_type")
+  status         TradeStatus  @default(PENDING)
+  legs           Json
+  entryPrice     Float?       @map("entry_price")
+  exitPrice      Float?       @map("exit_price")
+  quantity       Int          @default(1)
+  maxProfit      Float?       @map("max_profit")
+  maxLoss        Float?       @map("max_loss")
+  realizedPnl    Float?       @map("realized_pnl")
+  commission     Float?
+  dryRun         Boolean      @default(true) @map("dry_run")
+  notes          String?
+  executedAt     DateTime?    @map("executed_at")
+  closedAt       DateTime?    @map("closed_at")
+  createdAt      DateTime     @default(now()) @map("created_at")
+  updatedAt      DateTime     @updatedAt @map("updated_at")
+
+  @@map("trades")
+}
+
+model Position {
+  id                String   @id @default(cuid())
+  ticker            String
+  underlyingPrice   Float    @map("underlying_price")
+  strike            Float
+  expiration        DateTime
+  optionType        String   @map("option_type")
+  quantity          Int
+  avgCost           Float    @map("avg_cost")
+  currentPrice      Float    @map("current_price")
+  marketValue       Float    @map("market_value")
+  unrealizedPnl     Float    @map("unrealized_pnl")
+  unrealizedPnlPct  Float    @map("unrealized_pnl_pct")
+  daysToExpiration  Int      @map("days_to_expiration")
+  delta             Float    @default(0)
+  gamma             Float    @default(0)
+  theta             Float    @default(0)
+  vega              Float    @default(0)
+  rho               Float    @default(0)
+  impliedVolatility Float?   @map("implied_volatility")
+  lastSyncedAt      DateTime @default(now()) @map("last_synced_at")
+  createdAt         DateTime @default(now()) @map("created_at")
+  updatedAt         DateTime @updatedAt @map("updated_at")
+
+  @@map("positions")
+}
+
+model Signal {
+  id                  String       @id @default(cuid())
+  ticker              String
+  strategyType        StrategyType @map("strategy_type")
+  legs                Json
+  score               Float        @default(0)
+  maxProfit           Float?       @map("max_profit")
+  maxLoss             Float?       @map("max_loss")
+  probabilityOfProfit Float?       @map("probability_of_profit")
+  riskRewardRatio     Float?       @map("risk_reward_ratio")
+  ivRank              Float?       @map("iv_rank")
+  delta               Float        @default(0)
+  gamma               Float        @default(0)
+  theta               Float        @default(0)
+  vega                Float        @default(0)
+  sentimentScore      Float?       @map("sentiment_score")
+  sentimentSummary    String?      @map("sentiment_summary")
+  status              SignalStatus @default(PENDING)
+  notes               String?
+  expiresAt           DateTime?    @map("expires_at")
+  createdAt           DateTime     @default(now()) @map("created_at")
+  updatedAt           DateTime     @updatedAt @map("updated_at")
+
+  trades Trade[]
+
+  @@map("signals")
+}
+
+model RiskSnapshot {
+  id                 String   @id @default(cuid())
+  netDelta           Float    @map("net_delta")
+  netGamma           Float    @map("net_gamma")
+  netTheta           Float    @map("net_theta")
+  netVega            Float    @map("net_vega")
+  totalExposure      Float    @map("total_exposure")
+  positionCount      Int      @map("position_count")
+  buyingPowerUsedPct Float    @map("buying_power_used_pct")
+  cashReservePct     Float    @map("cash_reserve_pct")
+  totalUnrealizedPnl Float    @map("total_unrealized_pnl")
+  violations         Json     @default("[]")
+  canTrade           Boolean  @default(true) @map("can_trade")
+  createdAt          DateTime @default(now()) @map("created_at")
+
+  @@map("risk_snapshots")
+}
+
+model PipelineRun {
+  id           String   @id @default(cuid())
+  pipelineName String   @map("pipeline_name")
+  status       String
+  durationMs   Int?     @map("duration_ms")
+  inputData    Json?    @map("input_data")
+  outputData   Json?    @map("output_data")
+  errorMessage String?  @map("error_message")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  @@map("pipeline_runs")
+}
+
+model Watchlist {
+  id        String   @id @default(cuid())
+  ticker    String   @unique
+  name      String?
+  sector    String?
+  active    Boolean  @default(true)
+  addedAt   DateTime @default(now()) @map("added_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("watchlist")
+}
+
+model Settings {
+  id    String @id @default(cuid())
+  key   String @unique
+  value Json
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("settings")
+}

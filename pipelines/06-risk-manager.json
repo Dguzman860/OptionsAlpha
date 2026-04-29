@@ -1,0 +1,107 @@
+{
+  "id": "alpha-06-risk-mgr",
+  "name": "Alpha - 06 Risk Manager",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [{ "field": "minutes", "minutesInterval": 15 }]
+        }
+      },
+      "id": "risk-trigger-001",
+      "name": "SCHEDULE_Every_15_Min",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [240, 400]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "http://middleware:8000/account/summary",
+        "options": { "timeout": 10000 }
+      },
+      "id": "risk-summary-002",
+      "name": "HTTP_Get_Portfolio_Summary",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [460, 400],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const summary = $input.first().json;\nconst positions = summary.positions || [];\nconst balances = summary.balances || {};\nconst netGreeks = summary.net_greeks || {};\n\n// Risk limits\nconst limits = {\n  maxDelta: 500,\n  maxGamma: 100,\n  maxVega: 1000,\n  maxPositions: 20,\n  minCashReservePct: 0.20,\n  maxSingleTickerPct: 0.25,\n  maxBuyingPowerUsagePct: 0.50\n};\n\nconst violations = [];\n\n// Delta check\nif (Math.abs(netGreeks.delta || 0) > limits.maxDelta) {\n  violations.push({ rule: 'max_delta', current: netGreeks.delta, limit: limits.maxDelta, severity: 'HIGH' });\n}\n\n// Gamma check\nif (Math.abs(netGreeks.gamma || 0) > limits.maxGamma) {\n  violations.push({ rule: 'max_gamma', current: netGreeks.gamma, limit: limits.maxGamma, severity: 'MEDIUM' });\n}\n\n// Vega check\nif (Math.abs(netGreeks.vega || 0) > limits.maxVega) {\n  violations.push({ rule: 'max_vega', current: netGreeks.vega, limit: limits.maxVega, severity: 'MEDIUM' });\n}\n\n// Position count\nif (positions.length >= limits.maxPositions) {\n  violations.push({ rule: 'max_positions', current: positions.length, limit: limits.maxPositions, severity: 'HIGH' });\n}\n\n// Cash reserve\nconst cashPct = balances.total_value > 0 ? balances.cash_available / balances.total_value : 0;\nif (cashPct < limits.minCashReservePct) {\n  violations.push({ rule: 'min_cash_reserve', current: (cashPct * 100).toFixed(1) + '%', limit: (limits.minCashReservePct * 100) + '%', severity: 'HIGH' });\n}\n\n// Sector concentration\nconst byTicker = {};\nfor (const p of positions) {\n  byTicker[p.ticker] = (byTicker[p.ticker] || 0) + Math.abs(p.market_value || 0);\n}\nfor (const [ticker, value] of Object.entries(byTicker)) {\n  const pct = balances.total_value > 0 ? value / balances.total_value : 0;\n  if (pct > limits.maxSingleTickerPct) {\n    violations.push({ rule: 'max_ticker_concentration', ticker, current: (pct * 100).toFixed(1) + '%', limit: (limits.maxSingleTickerPct * 100) + '%', severity: 'MEDIUM' });\n  }\n}\n\n// DTE distribution risk\nconst expiringThisWeek = positions.filter(p => p.days_to_expiration <= 5).length;\nif (expiringThisWeek > 3) {\n  violations.push({ rule: 'expiration_cluster', current: expiringThisWeek, message: `${expiringThisWeek} positions expiring within 5 days`, severity: 'WARNING' });\n}\n\nconst canTrade = violations.filter(v => v.severity === 'HIGH').length === 0;\n\nreturn [{\n  json: {\n    risk_report: {\n      net_greeks: netGreeks,\n      total_unrealized_pnl: summary.total_unrealized_pnl || 0,\n      position_count: positions.length,\n      cash_reserve_pct: (cashPct * 100).toFixed(1) + '%',\n      sector_concentrations: Object.fromEntries(\n        Object.entries(byTicker).map(([t, v]) => [t, ((v / (balances.total_value || 1)) * 100).toFixed(1) + '%'])\n      ),\n      violations,\n      can_trade: canTrade,\n      total_violations: violations.length,\n      high_severity: violations.filter(v => v.severity === 'HIGH').length\n    },\n    checked_at: new Date().toISOString()\n  }\n}];"
+      },
+      "id": "risk-calc-003",
+      "name": "CODE_Calculate_Risk",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [680, 400]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://host.docker.internal:3000/api/webhooks",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ event: 'risk_report', data: $json }) }}",
+        "options": { "timeout": 10000 }
+      },
+      "id": "risk-notify-004",
+      "name": "HTTP_Post_Risk_Report",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [900, 400],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $('CODE_Calculate_Risk').first().json.risk_report.can_trade }}",
+              "value2": false
+            }
+          ]
+        }
+      },
+      "id": "risk-if-blocked-005",
+      "name": "IF_Trading_Blocked",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1120, 400]
+    },
+    {
+      "parameters": {
+        "jsCode": "const report = $('CODE_Calculate_Risk').first().json.risk_report;\nconst highViolations = report.violations.filter(v => v.severity === 'HIGH');\n\nreturn [{\n  json: {\n    alert: 'TRADING BLOCKED',\n    reason: highViolations.map(v => `${v.rule}: ${v.current} (limit: ${v.limit})`).join('; '),\n    violations: highViolations,\n    timestamp: new Date().toISOString()\n  }\n}];"
+      },
+      "id": "risk-block-006",
+      "name": "CODE_Trading_Blocked_Alert",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1340, 300]
+    }
+  ],
+  "connections": {
+    "SCHEDULE_Every_15_Min": {
+      "main": [[{ "node": "HTTP_Get_Portfolio_Summary", "type": "main", "index": 0 }]]
+    },
+    "HTTP_Get_Portfolio_Summary": {
+      "main": [[{ "node": "CODE_Calculate_Risk", "type": "main", "index": 0 }]]
+    },
+    "CODE_Calculate_Risk": {
+      "main": [[{ "node": "HTTP_Post_Risk_Report", "type": "main", "index": 0 }]]
+    },
+    "HTTP_Post_Risk_Report": {
+      "main": [[{ "node": "IF_Trading_Blocked", "type": "main", "index": 0 }]]
+    },
+    "IF_Trading_Blocked": {
+      "main": [
+        [{ "node": "CODE_Trading_Blocked_Alert", "type": "main", "index": 0 }],
+        []
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

@@ -1,0 +1,158 @@
+{
+  "id": "alpha-02-analyzer",
+  "name": "Alpha - 02 Analyzer",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "anal-trigger-001",
+      "name": "Execute_Workflow_Trigger",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1,
+      "position": [240, 400]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Receive candidates from Scanner and split for individual analysis\nconst input = $input.first().json;\nconst candidates = input.candidates || [];\n\nreturn candidates.map(c => ({ json: c }));"
+      },
+      "id": "anal-split-002",
+      "name": "CODE_Split_Candidates",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 400]
+    },
+    {
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      },
+      "id": "anal-batch-003",
+      "name": "SPLIT_Into_Batches",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [680, 400]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://middleware:8000/pricing/fair-value",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  ticker: $json.ticker,\n  strike: $json.legs[0].strike,\n  expiration: $json.legs[0].expiration,\n  option_type: $json.legs[0].option_type,\n  pricing_model: 'american_binomial'\n}) }}",
+        "options": { "timeout": 15000 }
+      },
+      "id": "anal-pricing-004",
+      "name": "HTTP_QuantLib_Pricing",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [900, 300],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://middleware:8000/pricing/probability-of-profit",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  ticker: $json.ticker,\n  legs: $json.legs.map(l => ({\n    strike: l.strike,\n    option_type: l.option_type,\n    quantity: l.action.includes('SELL') ? -l.quantity : l.quantity,\n    position: l.action.includes('SELL') ? 'SHORT' : 'LONG'\n  })),\n  net_credit_debit: $json.max_profit || 0,\n  dte_days: 30,\n  volatility: $json.iv_rank || 0.25\n}) }}",
+        "options": { "timeout": 15000 }
+      },
+      "id": "anal-pop-005",
+      "name": "HTTP_Probability_Of_Profit",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [900, 500],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// Merge pricing and original candidate data.\n// POP is taken from scanner output to avoid dependency on optional POP node execution.\nconst candidate = $('SPLIT_Into_Batches').first().json;\nconst pricing = $('HTTP_QuantLib_Pricing').first().json;\n\nconst enriched = {\n  ...candidate,\n  fair_value: pricing.fair_value || null,\n  quantlib_greeks: pricing.greeks || null,\n  intrinsic_value: pricing.intrinsic_value || null,\n  time_value: pricing.time_value || null,\n  pricing_model: pricing.pricing_model_used || null,\n  pop_calculated: candidate.probability_of_profit || 0,\n  pop_method: 'scanner',\n  analyzed_at: new Date().toISOString()\n};\n\n// Recalculate score with available data\nconst popVal = enriched.pop_calculated || 0;\nconst rrVal = enriched.risk_reward_ratio || 0;\nconst ivVal = enriched.iv_rank || 0.25;\nenriched.score = Math.round((popVal * 0.4 + Math.min(rrVal, 3) / 3 * 0.35 + ivVal * 0.25) * 10000) / 10000;\n\nreturn [{ json: enriched }];"
+      },
+      "id": "anal-merge-006",
+      "name": "CODE_Merge_Analysis",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1120, 400]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "queryAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  contents: [{\n    parts: [{\n      text: `Analyze the current market sentiment for ${$json.ticker} stock in 2-3 sentences. Consider recent earnings, news, sector trends, and technical indicators. Rate sentiment from -1.0 (very bearish) to 1.0 (very bullish). Return ONLY valid JSON: {\"score\": <number>, \"summary\": \"<brief analysis>\"}`\n    }]\n  }]\n}) }}",
+        "options": { "timeout": 10000 }
+      },
+      "id": "anal-sentiment-007",
+      "name": "HTTP_Gemini_Sentiment",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1340, 400],
+      "continueOnFail": true,
+      "credentials": {
+        "queryAuth": {
+          "id": "gemini_query_auth",
+          "name": "Gemini API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const candidate = $('CODE_Merge_Analysis').first().json;\nconst geminiResponse = $input.first().json;\n\nlet sentimentScore = 0;\nlet sentimentSummary = 'Sentiment analysis unavailable';\n\ntry {\n  if (geminiResponse.candidates && geminiResponse.candidates[0]) {\n    const text = geminiResponse.candidates[0].content.parts[0].text;\n    const jsonMatch = text.match(/\\{[\\s\\S]*\\}/);\n    if (jsonMatch) {\n      const parsed = JSON.parse(jsonMatch[0]);\n      sentimentScore = parsed.score || 0;\n      sentimentSummary = parsed.summary || 'No summary';\n    }\n  }\n} catch (e) {\n  sentimentSummary = 'Parse error: ' + e.message;\n}\n\nreturn [{\n  json: {\n    ...candidate,\n    sentiment_score: sentimentScore,\n    sentiment_summary: sentimentSummary\n  }\n}];"
+      },
+      "id": "anal-parse-sentiment-008",
+      "name": "CODE_Parse_Sentiment",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1560, 400]
+    },
+    {
+      "parameters": {
+        "unit": "seconds",
+        "value": 1
+      },
+      "id": "anal-delay-009",
+      "name": "DELAY_Rate_Limit",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [1780, 400]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Aggregate all analyzed candidates\nconst allItems = $input.all();\nconst analyzed = allItems.map(item => item.json);\nanalyzed.sort((a, b) => (b.score || 0) - (a.score || 0));\n\nreturn [{\n  json: {\n    total_analyzed: analyzed.length,\n    candidates: analyzed,\n    analyzed_at: new Date().toISOString()\n  }\n}];"
+      },
+      "id": "anal-aggregate-010",
+      "name": "CODE_Aggregate_Analyzed",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2000, 400]
+    }
+  ],
+  "connections": {
+    "Execute_Workflow_Trigger": {
+      "main": [[{ "node": "CODE_Split_Candidates", "type": "main", "index": 0 }]]
+    },
+    "CODE_Split_Candidates": {
+      "main": [[{ "node": "SPLIT_Into_Batches", "type": "main", "index": 0 }]]
+    },
+    "SPLIT_Into_Batches": {
+      "main": [
+        [{ "node": "CODE_Aggregate_Analyzed", "type": "main", "index": 0 }],
+        [{ "node": "HTTP_QuantLib_Pricing", "type": "main", "index": 0 }]
+      ]
+    },
+    "HTTP_QuantLib_Pricing": {
+      "main": [[{ "node": "CODE_Merge_Analysis", "type": "main", "index": 0 }]]
+    },
+    "CODE_Merge_Analysis": {
+      "main": [[{ "node": "DELAY_Rate_Limit", "type": "main", "index": 0 }]]
+    },
+    "DELAY_Rate_Limit": {
+      "main": [[{ "node": "SPLIT_Into_Batches", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

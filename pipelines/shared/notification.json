@@ -1,0 +1,51 @@
+{
+  "id": "alpha-notification",
+  "name": "Alpha - Shared Notification",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "notif-trigger-001",
+      "name": "Execute_Workflow_Trigger",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1,
+      "position": [240, 400]
+    },
+    {
+      "parameters": {
+        "jsCode": "const input = $input.first().json;\n\nconst notification = {\n  type: input.type || 'INFO',\n  title: input.title || 'Alpha Notification',\n  message: input.message || '',\n  data: input.data || {},\n  timestamp: new Date().toISOString()\n};\n\nreturn [{ json: notification }];"
+      },
+      "id": "notif-format-002",
+      "name": "CODE_Format_Notification",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 400]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://host.docker.internal:3000/api/webhooks",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ event: 'notification', data: $json }) }}",
+        "options": { "timeout": 10000 }
+      },
+      "id": "notif-send-003",
+      "name": "HTTP_Send_Notification",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [680, 400],
+      "continueOnFail": true
+    }
+  ],
+  "connections": {
+    "Execute_Workflow_Trigger": {
+      "main": [[{ "node": "CODE_Format_Notification", "type": "main", "index": 0 }]]
+    },
+    "CODE_Format_Notification": {
+      "main": [[{ "node": "HTTP_Send_Notification", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
